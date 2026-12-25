@@ -13,13 +13,87 @@ from src.common.params import load_params, publisher_column
 
 def compute_stats(clean_root: Path, day: int, key_types: list[str], publisher_col: str) -> pl.DataFrame:
     """The stats used for scoring `day`: one row per (key_type, key), counted over every clean day before `day`."""
-    # Columns and types are STATS_SCHEMA of src/common/io.py. Key types: global (key "all"), publisher (the value
-    # of the column publisher_col), device_model, hour_of_day (keys "0" to "23"), and any extras you add to
-    # params.yaml. Clean days are in clean_root/day=YYYYMMDD/part.parquet. Several full days do not fit in memory as
-    # pandas frames, so read only the columns you need, or use polars or duckdb, e.g.
-    # pl.scan_parquet(clean_root / "*" / "part.parquet", hive_partitioning=False) filtered on its `day` column
-    # (hive_partitioning=False, or polars adds a second `day` column from the folder names).
-    raise NotImplementedError("TODO(student): src/stats/build.py compute_stats")
+
+    files = sorted(clean_root.glob("day=*/part.parquet"))
+
+    if not files:
+        raise ValueError(f"{clean_root}: no clean data available")
+
+    # Read all historical data strictly before the scoring day.
+    historical = (
+        pl.scan_parquet(
+            [str(path) for path in files],
+            hive_partitioning=False,
+        )
+        .filter(pl.col("day") < day)
+    )
+
+    available_columns = set(historical.collect_schema().names())
+
+    required_columns = {"day", "click", "device_model", "hour_of_day", publisher_col}
+    missing = required_columns - available_columns
+
+    if missing:
+        raise ValueError(f"Clean data is missing required columns: {sorted(missing)}")
+
+    results = []
+
+    for key_type in key_types:
+
+        # Global statistics have exactly one key: "all".
+        if key_type == "global":
+            stats = historical.select(
+                pl.len().cast(pl.Int64).alias("imps"),
+                pl.col("click").sum().cast(pl.Int64).alias("clicks"),
+            ).collect()
+
+            stats = stats.with_columns(
+                pl.lit("all").alias("key")
+            )
+
+        else:
+            # The parameter name "publisher" refers to the configured publisher column.
+            column = publisher_col if key_type == "publisher" else key_type
+
+            if column not in available_columns:
+                raise ValueError(
+                    f"Unknown stats key type {key_type!r}: "
+                    f"column {column!r} does not exist"
+                )
+
+            stats = (
+                historical
+                .group_by(column)
+                .agg(
+                    pl.len().cast(pl.Int64).alias("imps"),
+                    pl.col("click").sum().cast(pl.Int64).alias("clicks"),
+                )
+                .rename({column: "key"})
+                .with_columns(
+                    pl.col("key").cast(pl.String)
+                )
+                .collect()
+            )
+
+        stats = stats.with_columns(
+            pl.lit(day, dtype=pl.Int32).alias("day"),
+            pl.lit(key_type, dtype=pl.String).alias("key_type"),
+        )
+
+        results.append(
+            stats.select(
+                "day",
+                "key_type",
+                "key",
+                "imps",
+                "clicks",
+            )
+        )
+
+    if not results:
+        raise ValueError("No statistics key types were configured")
+
+    return pl.concat(results)
 
 
 def days_before(first: int, end: int) -> list[int]:

@@ -1,8 +1,9 @@
 """Runs after `dvc repro`, outside DVC: registers every model of params.registry and moves the champion alias."""
-
+import subprocess
+import yaml
 import json
 import sys
-
+from pathlib import Path
 import mlflow
 
 from src.common.params import PLACEHOLDER_STUDENT_ID, load_params, model_name
@@ -13,15 +14,55 @@ CHAMPION_ALIAS = "champion"
 
 
 def read_git_commit() -> str:
-    """HEAD's sha, with a "-dirty" suffix when files other than dvc.lock and metrics/ have uncommitted changes."""
-    # Untracked files that git does not ignore count as changes. dvc.lock and metrics/ do not, because `make train`
-    # itself rewrites them on a clean clone.
-    raise NotImplementedError("TODO(student): src/train/register.py read_git_commit")
+    """HEAD's sha, with a '-dirty' suffix when relevant files have uncommitted changes."""
 
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    status = subprocess.run(
+        [
+            "git",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            ".",
+            ":(exclude)dvc.lock",
+            ":(exclude)metrics/**",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    return f"{head}-dirty" if status else head
 
 def read_data_hash() -> str:
-    """The md5 of the ingest stage's data/clean output in dvc.lock, with its .dir suffix: the training data's hash."""
-    raise NotImplementedError("TODO(student): src/train/register.py read_data_hash")
+    """Returns the MD5 directory hash of the ingest stage's data/clean output."""
+
+    lock_path = Path("dvc.lock")
+
+    if not lock_path.is_file():
+        raise FileNotFoundError("dvc.lock not found; run dvc repro first")
+
+    lock = yaml.safe_load(lock_path.read_text())
+
+    ingest = lock.get("stages", {}).get("ingest", {})
+
+    for output in ingest.get("outs", []):
+        if output.get("path") == "data/clean":
+            data_hash = output.get("md5")
+
+            if not isinstance(data_hash, str) or not data_hash.endswith(".dir"):
+                raise ValueError("Invalid data/clean MD5 directory hash in dvc.lock")
+
+            return data_hash
+
+    raise ValueError("Could not find data/clean output in the ingest stage of dvc.lock")
 
 
 def log_and_register(model_folder: str, registered_name: str, lineage: dict[str, str]) -> str:
