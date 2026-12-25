@@ -1,7 +1,7 @@
 # Mini-CTR
 
-- Name: TODO
-- Student ID: TODO (also in `params.yaml`)
+- Name: Parmida Daripour
+- Student ID: 403103587 (also in `params.yaml`)
 
 ## How to run
 
